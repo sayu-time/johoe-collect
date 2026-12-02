@@ -102,6 +102,17 @@ button,input,textarea,select{font:inherit;color:inherit}
 .d-dept h2{font-family:var(--f-display);font-size:18px;margin:0 0 8px;display:flex;gap:10px;align-items:baseline}
 .d-dept h2 .dt{font-family:var(--f-body);font-size:12px;font-weight:500;color:var(--ink-muted)}
 .chips{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:8px}
+.when{border:0;margin:0;padding:0;min-width:0}
+.when legend{font-size:12px;font-weight:600;color:var(--muted);padding:0;margin-bottom:6px}
+.when legend i{font-style:normal;font-weight:500;opacity:.8}
+.radios{display:flex;flex-wrap:wrap;gap:8px}
+.rad{display:flex;gap:8px;align-items:center;border:1px solid var(--line);border-radius:8px;padding:8px 12px;cursor:pointer;background:var(--bg)}
+.rad:has(input:checked){border-color:var(--accent);background:var(--accent-soft)}
+.rad input{margin:0}
+.card.bad{border-color:var(--flag-line);background:var(--flag-bg)}
+.card.bad .when legend{color:var(--flag)}
+.editbar{display:flex;flex-wrap:wrap;gap:8px;align-items:center;justify-content:space-between;background:var(--accent-soft);border:1px solid var(--accent);border-radius:10px;padding:8px 12px;font-size:13px;font-weight:600}
+.errnote{color:var(--flag);background:var(--flag-bg);border-radius:6px;padding:6px 10px}
 .pick{display:flex;gap:8px;align-items:flex-start;cursor:pointer;min-width:0;flex:1}
 .pick input{margin-top:4px;flex-shrink:0}
 .pick .nm,.pick .mt{display:block}
@@ -172,6 +183,17 @@ button,input,textarea,select{font:inherit;color:inherit}
           <input id="dept" type="text" maxlength="20" placeholder="예) 체육" autocomplete="off"></label>
         <div class="exist" id="exist" hidden></div>
       </div>
+      <div class="editbar" id="editBar" hidden><span id="editMsg"></span><button class="btn sm" type="button" id="editCancel">수정 취소</button></div>
+      <div class="card" id="whenFld">
+        <fieldset class="when">
+          <legend>조회 날짜 <i>(이 자료로 조회하는 날을 골라주세요)</i></legend>
+          <div class="radios">
+            <label class="rad"><input type="radio" name="when" id="whenToday" value="today"><span><b>당일</b> <span id="dToday"></span></span></label>
+            <label class="rad"><input type="radio" name="when" id="whenTomorrow" value="tomorrow"><span><b>다음날</b> <span id="dTomorrow"></span></span></label>
+          </div>
+        </fieldset>
+        <label class="fld" id="editDayFld" hidden><span>조회 날짜 <i>(서기 수정)</i></span><input id="editDay" type="date"></label>
+      </div>
       <div id="items" class="stack"></div>
       <div class="adds">
         <button class="btn" type="button" data-add="notice">+ 공지</button>
@@ -185,7 +207,7 @@ button,input,textarea,select{font:inherit;color:inherit}
       <button class="btn primary" id="submit" type="button" disabled>제출</button>
     </div>
     <div id="result"></div>
-    <p class="note">같은 날 같은 부서 이름으로 다시 제출하면 그날 제출분이 새 내용으로 바뀝니다. 다른 날 제출은 따로 보관됩니다. 작성 중인 내용은 이 브라우저에 자동 저장됩니다.</p>
+    <p class="note">같은 부서 이름과 같은 조회 날짜로 다시 제출하면 이전 제출이 새 내용으로 바뀝니다. 조회 날짜가 다르면 따로 보관됩니다. 작성 중인 내용은 이 브라우저에 자동 저장됩니다.</p>
   </section>
 
   <!-- 서기 -->
@@ -200,6 +222,7 @@ button,input,textarea,select{font:inherit;color:inherit}
       <div class="card">
         <h2><span>제출 현황</span><span id="subCount" class="note" style="margin:0"></span></h2>
         <div id="subList"><p class="note">불러오는 중…</p></div>
+        <p class="note errnote" id="clerkErr" hidden></p>
         <p class="note">체크한 제출만 오른쪽 문서에 들어갑니다. 날짜 버튼은 그날 제출만 선택합니다. 순서는 문서에 나오는 순서입니다.</p>
       </div>
       <div class="card">
@@ -286,6 +309,7 @@ function validateSubmission(sub){
   const errors = [];
   let missing = 0;
   if(!has(normDept(sub.dept))){ errors.push('부서 이름을 적어주세요.'); missing++; }
+  if(!has(sub.day)){ errors.push('조회 날짜(당일 또는 다음날)를 골라주세요.'); missing++; }
   if(!sub.items || !sub.items.length){ errors.push('안건을 1건 이상 추가해주세요.'); missing++; }
   (sub.items || []).forEach((it, i) => {
     const n = validate(it).required.length;
@@ -322,6 +346,25 @@ let unlocked = false, curTab = 'write';
 
 /* ---------- 작성 화면 ---------- */
 let items = [];
+let editing = null, stash = null;   // editing: 서기가 수정 중인 제출 {id}
+
+function ymd(offset){ const d = new Date(); d.setDate(d.getDate() + offset); const p = n => String(n).padStart(2,'0'); return `${d.getFullYear()}-${p(d.getMonth()+1)}-${p(d.getDate())}`; }
+const radiosBox = () => document.querySelector('#whenFld .radios');
+function whenDay(){
+  if(editing) return $('#editDay').value;
+  const r = document.querySelector('input[name=when]:checked');
+  return r ? ymd(r.value === 'today' ? 0 : 1) : '';
+}
+let labelDay = '';
+function fillWhenLabels(){
+  const t = ymd(0);
+  if(labelDay && labelDay !== t){ document.querySelectorAll('input[name=when]').forEach(r => r.checked = false); }  // 날짜가 바뀌면 다시 고르게 함
+  labelDay = t;
+  $('#dToday').textContent = fmtDay(ymd(0)); $('#dTomorrow').textContent = fmtDay(ymd(1));
+}
+document.querySelectorAll('input[name=when]').forEach(r => r.addEventListener('change', () => { refresh(); checkExisting(); }));
+$('#editDay').addEventListener('input', refresh);
+window.addEventListener('focus', () => { fillWhenLabels(); refresh(); });
 
 function fld(label, f, val, o){
   o = o || {};
@@ -370,12 +413,13 @@ function renderItems(){
   refresh();
 }
 
-function currentSub(){ return {dept: $('#dept').value, items}; }
+function currentSub(){ return {dept: $('#dept').value, day: whenDay(), items}; }
 
 function refresh(){
   const sub = currentSub();
   const v = validateSubmission(sub);
   $('#deptFld').classList.toggle('bad', !has(normDept(sub.dept)));
+  $('#whenFld').classList.toggle('bad', !has(sub.day));
   items.forEach((it, i) => {
     const r = validate(it);
     const bad = new Set(r.required.map(x => x.f));
@@ -395,7 +439,7 @@ function refresh(){
 }
 
 let draftTm;
-function saveDraft(){ clearTimeout(draftTm); draftTm = setTimeout(() => store.set('jh-draft', JSON.stringify({dept: $('#dept').value, items})), 300); }
+function saveDraft(){ if(editing) return; clearTimeout(draftTm); draftTm = setTimeout(() => store.set('jh-draft', JSON.stringify({dept: $('#dept').value, items})), 300); }
 function loadDraft(){
   try{
     const d = JSON.parse(store.get('jh-draft') || 'null');
@@ -434,12 +478,13 @@ $('#dept').addEventListener('input', () => { refresh(); clearTimeout(existTm); e
 async function checkExisting(){
   const box = $('#exist'); const name = normDept($('#dept').value); const seq = ++existSeq;
   box.hidden = true;
-  if(!db || !name) return;
+  const day = whenDay();
+  if(!db || !name || !day || editing) return;
   try{
-    const d = await call('exists', name);
+    const d = await call('exists', name, day);
     if(seq !== existSeq || !d) return;
     box.hidden = false;
-    box.innerHTML = `<span>오늘 이미 제출했습니다 (${esc(fmtTime(d.submittedAt))}). 그대로 제출하면 오늘 제출분이 새 내용으로 바뀝니다.</span><button class="btn sm" type="button" id="loadPrev">이전 제출 불러오기</button>`;
+    box.innerHTML = `<span>조회 ${esc(fmtDay(day))}로 이미 제출했습니다 (${esc(fmtTime(d.submittedAt))}). 그대로 제출하면 이전 내용이 새 내용으로 바뀝니다.</span><button class="btn sm" type="button" id="loadPrev">이전 제출 불러오기</button>`;
     $('#loadPrev').onclick = () => { items = JSON.parse(JSON.stringify(d.items || [])); box.hidden = true; renderItems(); };
   }catch(e){}
 }
@@ -452,15 +497,45 @@ $('#submit').addEventListener('click', async () => {
   submitting = true; $('#submit').disabled = true; $('#result').innerHTML = '';
   const dept = normDept(sub.dept);
   try{
-    await call('submit', {dept, items: trimmed(items)});
-    $('#result').innerHTML = `<div class="done">${esc(dept)} 제출 완료. 서기 탭에 바로 반영됩니다.</div>`;
+    if(editing){
+      await call('clerkSave', pin, editing.id, {dept, day: sub.day, items: trimmed(items)});
+      finishEdit(true);
+      submitting = false; return;
+    }
+    await call('submit', {dept, day: sub.day, items: trimmed(items)});
+    $('#result').innerHTML = `<div class="done">${esc(dept)} 제출 완료 · 조회 ${esc(fmtDay(sub.day))}. 서기 탭에 바로 반영됩니다.</div>`;
     store.set('jh-draft', JSON.stringify({dept: $('#dept').value, items}));
   }catch(e){
-    const msg = '제출하지 못했습니다. 잠시 뒤 다시 눌러주세요. 작성한 내용은 그대로 남아 있습니다.';
+    const m = String((e && e.message) || '');
+    const msg = /[가-힣]/.test(m) ? m : '제출하지 못했습니다. 잠시 뒤 다시 눌러주세요. 작성한 내용은 그대로 남아 있습니다.';
     $('#result').innerHTML = `<div class="err">${esc(msg)}</div>`;
   }
   submitting = false; refresh();
 });
+
+/* 서기 수정: 제출 내용을 작성 화면에 불러와 고친 뒤 저장 */
+function startEdit(s){
+  stash = {dept: $('#dept').value, items};
+  editing = {id: s.id};
+  $('#dept').value = s.dept; items = JSON.parse(JSON.stringify(s.items || []));
+  $('#editDay').value = s.day || ymd(0);
+  radiosBox().hidden = true; $('#editDayFld').hidden = false;
+  $('#editBar').hidden = false;
+  $('#editMsg').textContent = `서기 수정 중: ${s.dept}${s.day ? ` (조회 ${fmtDay(s.day)})` : ''} · 저장하면 이 제출이 바뀝니다.`;
+  $('#submit').textContent = '수정 저장'; $('#exist').hidden = true; $('#result').innerHTML = '';
+  curTab = 'write'; applyTab(); renderItems(); window.scrollTo(0, 0);
+}
+function finishEdit(saved){
+  editing = null;
+  const d = stash || {dept: '', items: []}; stash = null;
+  $('#dept').value = d.dept; items = d.items && d.items.length ? d.items : [blankItem('notice')];
+  radiosBox().hidden = false; $('#editDayFld').hidden = true; $('#editBar').hidden = true;
+  $('#submit').textContent = '제출'; $('#result').innerHTML = '';
+  renderItems();
+  curTab = 'clerk'; applyTab(); pollClerk();
+  if(saved) clerkNote('수정을 저장했습니다.');
+}
+$('#editCancel').addEventListener('click', () => finishEdit(false));
 
 /* ---------- 서기 화면 ---------- */
 let subs = [], settings = {}, loaded = {subs:false, set:false};
@@ -612,11 +687,11 @@ function renderClerk(){
   else{
     const days = Array.from(new Set(all.map(s => s.day).filter(Boolean))).sort().reverse();
     box.innerHTML = `<div class="chips"><button class="btn sm" type="button" data-sel="all">전체 선택</button><button class="btn sm" type="button" data-sel="none">전체 해제</button>`
-      + days.map(d => `<button class="btn sm" type="button" data-sel="day:${d}">${esc(fmtDay(d))} ${all.filter(s => s.day === d).length}건만</button>`).join('') + `</div>`
+      + days.map(d => `<button class="btn sm" type="button" data-sel="day:${d}">조회 ${esc(fmtDay(d))} ${all.filter(s => s.day === d).length}건만</button>`).join('') + `</div>`
       + all.map((s, k) => {
     const n = (s.items || []).length;
-    return `<div class="sub"><label class="pick"><input type="checkbox" data-pick="${esc(s.id)}" aria-label="${esc(s.dept)} 문서에 포함"${ex.has(s.id) ? '' : ' checked'}><span><span class="nm">${esc(s.dept)}</span><span class="mt">${esc(fmtDay(s.day))} · 안건 ${n}건 · ${esc(fmtTime(s.submittedAt))}</span></span></label>
-      <div class="ctl"><button class="btn sm" type="button" aria-label="위로" data-mv="${k}" data-d="-1"${k === 0 ? ' disabled' : ''}>↑</button>
+    return `<div class="sub"><label class="pick"><input type="checkbox" data-pick="${esc(s.id)}" aria-label="${esc(s.dept)} 문서에 포함"${ex.has(s.id) ? '' : ' checked'}><span><span class="nm">${esc(s.dept)}</span><span class="mt">${s.day ? `조회 ${esc(fmtDay(s.day))} · ` : ''}안건 ${n}건 · 제출 ${esc(fmtTime(s.submittedAt))}</span></span></label>
+      <div class="ctl"><button class="btn sm" type="button" data-edit="${esc(s.id)}">수정</button><button class="btn sm" type="button" aria-label="위로" data-mv="${k}" data-d="-1"${k === 0 ? ' disabled' : ''}>↑</button>
       <button class="btn sm" type="button" aria-label="아래로" data-mv="${k}" data-d="1"${k === all.length-1 ? ' disabled' : ''}>↓</button>
       <button class="btn sm" type="button" data-del="${esc(s.id)}">${pendingDel === s.id ? '정말 삭제' : '삭제'}</button></div></div>`;
   }).join('');
@@ -624,11 +699,30 @@ function renderClerk(){
   $('#doc').innerHTML = (view === 'min' ? renderMinutes : renderDoc)(list, fmtDate(date));
 }
 
-let writeChain = Promise.resolve();
+/* 서기 저장: 바뀐 것만 서버로 보내고(다른 기기의 설정을 덮어쓰지 않음), 저장 중에는 서버 응답으로 화면을 되돌리지 않음 */
+let writeChain = Promise.resolve(), pendingWrites = 0, writeEpoch = 0, noteTm;
+function clerkNote(msg, bad){
+  const e = $('#clerkErr'); e.textContent = msg; e.hidden = false; e.style.color = bad ? '' : 'var(--ok)'; e.style.background = bad ? '' : 'var(--ok-bg)';
+  clearTimeout(noteTm); noteTm = setTimeout(() => { e.hidden = true; }, 6000);
+}
+function track(fn){
+  pendingWrites++; writeEpoch++;
+  writeChain = writeChain.then(fn).then(() => true, () => false).then(ok => {
+    pendingWrites--;
+    if(!ok) clerkNote('저장하지 못했습니다. 서버에 저장된 상태로 되돌렸습니다. 다시 시도해 주세요.', true);
+    return pollClerk();
+  });
+  return writeChain;
+}
 function saveSettings(patch){
   settings = Object.assign({}, settings, patch);
-  writeChain = writeChain.then(() => call('clerkSettings', pin, settings)).then(() => pollClerk()).catch(() => {});
-  return writeChain;
+  return track(() => call('clerkSettings', pin, patch));
+}
+function selectChange(add, remove){
+  const ex = excludedSet(); add.forEach(i => ex.add(i)); remove.forEach(i => ex.delete(i));
+  settings = Object.assign({}, settings, {excluded: Array.from(ex)});
+  renderClerk();
+  return track(() => call('clerkSelect', pin, {add, remove}));
 }
 
 $('#subList').addEventListener('click', e => {
@@ -637,8 +731,12 @@ $('#subList').addEventListener('click', e => {
   if(sel){
     const all = orderedSubs(), w = sel.dataset.sel;
     const keep = w === 'all' ? () => true : w === 'none' ? () => false : s => s.day === w.slice(4);
-    saveSettings({excluded: all.filter(s => !keep(s)).map(s => s.id)}); renderClerk(); return;
+    const exNow = excludedSet(), add = [], remove = [];
+    all.forEach(s => { const out = !keep(s); if(out && !exNow.has(s.id)) add.push(s.id); if(!out && exNow.has(s.id)) remove.push(s.id); });
+    selectChange(add, remove); return;
   }
+  const ed = e.target.closest('[data-edit]');
+  if(ed){ const s = subs.find(x => x.id === ed.dataset.edit); if(s) startEdit(s); return; }
   const mv = e.target.closest('[data-mv]'), del = e.target.closest('[data-del]');
   if(mv){
     const ids = orderedSubs().map(s => s.id), k = +mv.dataset.mv, j = k + +mv.dataset.d;
@@ -649,13 +747,13 @@ $('#subList').addEventListener('click', e => {
     const id = del.dataset.del;
     if(pendingDel !== id){ pendingDel = id; renderClerk(); setTimeout(() => { if(pendingDel === id){ pendingDel = null; renderClerk(); } }, 3000); return; }
     pendingDel = null;
-    call('clerkDelete', pin, id).then(() => pollClerk()).catch(() => {});
+    track(() => call('clerkDelete', pin, id));
   }
 });
 $('#subList').addEventListener('change', e => {
   const p = e.target.closest('[data-pick]'); if(!p || !db) return;
-  const ex = excludedSet(); if(p.checked) ex.delete(p.dataset.pick); else ex.add(p.dataset.pick);
-  saveSettings({excluded: Array.from(ex)}); renderClerk();
+  const id = p.dataset.pick;
+  selectChange(p.checked ? [] : [id], p.checked ? [id] : []);
 });
 $('#date').addEventListener('change', e => { if(db && e.target.value){ saveSettings({date: e.target.value}); renderClerk(); } });
 
@@ -713,15 +811,18 @@ document.querySelectorAll('[data-tab]').forEach(b => b.addEventListener('click',
 
 /* ---------- 시작 ---------- */
 loadDraft();
+fillWhenLabels();
 if(!items.length) items = [blankItem('notice')];
 renderItems();
 if(store.get('jh-view') === 'min') setView('min'); else renderClerk();
 showTab(location.hash === '#clerk' ? 'clerk' : 'write');
 
 async function pollClerk(){
-  if(!online) return;
+  if(!online || pendingWrites > 0) return;
+  const epoch = writeEpoch;
   try{
     const r = await call('clerkGet', pin);
+    if(pendingWrites > 0 || epoch !== writeEpoch) return;   // 요청한 뒤에 내가 바꾼 것이 있으면 오래된 응답은 버림
     if(r.error){ unlocked = false; pin = ''; try{ sessionStorage.removeItem('jh-pin'); }catch(e){} $('#pinMsg').textContent = '비밀번호가 맞지 않습니다.'; applyTab(); return; }
     unlocked = true; subs = r.subs || []; settings = r.settings || {}; loaded.subs = true; applyTab(); renderClerk();
   }catch(e){ $('#subList').innerHTML = '<p class="note">제출 현황을 불러오지 못했습니다. 잠시 뒤 새로고침하세요.</p>'; }
