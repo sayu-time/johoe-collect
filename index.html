@@ -101,6 +101,14 @@ button,input,textarea,select{font:inherit;color:inherit}
 .d-dept{margin-top:20px}
 .d-dept h2{font-family:var(--f-display);font-size:18px;margin:0 0 8px;display:flex;gap:10px;align-items:baseline}
 .d-dept h2 .dt{font-family:var(--f-body);font-size:12px;font-weight:500;color:var(--ink-muted)}
+.mi{width:100%;border:1px solid var(--rule);border-radius:3px;background:transparent;padding:4px 6px;resize:none;overflow:hidden;line-height:1.5}
+.mi:focus-visible{outline:2px solid var(--ink-accent);outline-offset:0}
+.ckb{display:inline-flex;gap:5px;align-items:center;margin:0 12px 6px 0;cursor:pointer;font-size:13px}
+.rl{font-size:11px;color:var(--ink-muted);margin:2px 0 2px}
+.rv{white-space:pre-wrap;min-height:20px}
+.mins .rs .ck{margin-bottom:2px}
+.etc{height:auto;min-height:70px}
+@media print{.mi{border:0;padding:0}}
 .chips{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:8px}
 .when{border:0;margin:0;padding:0;min-width:0}
 .when legend{font-size:12px;font-weight:600;color:var(--muted);padding:0;margin-bottom:6px}
@@ -135,7 +143,6 @@ button,input,textarea,select{font:inherit;color:inherit}
 .prop b{margin-right:6px}
 .memo{margin-top:10px;height:44px;border-top:1px dotted var(--rule);border-bottom:1px dotted var(--rule);font-size:11px;color:var(--ink-muted);padding-top:2px}
 .empty{color:var(--ink-muted);text-align:center;padding:40px 0}
-.viewsw{align-self:flex-start}
 .mi-head{width:100%;border-collapse:collapse;margin-top:12px;font-size:13px}
 .mi-head th,.mi-head td{border:1px solid var(--rule);padding:6px 8px;text-align:left;vertical-align:top}
 .mi-head th{background:var(--table-head);width:11%;font-size:12px;white-space:nowrap}
@@ -233,14 +240,11 @@ button,input,textarea,select{font:inherit;color:inherit}
           <button class="btn" id="prt" type="button">인쇄</button>
           <button class="btn" id="dlHtml" type="button">HTML 파일 저장</button>
         </div>
-        <p class="note">지금 보이는 양식이 복사·저장됩니다. 'HTML 파일 저장'은 받은 파일을 크롬에서 열어 Ctrl+P → A4로 인쇄합니다(메모·결정 칸 포함). '문서 복사'는 한글·워드에 붙여 넣는 용도이며 메모 칸은 빠집니다.</p>
+        <p class="note" id="minSave">회의록의 결정·결과·담당·참석 칸은 입력하면 자동 저장됩니다. 조회일마다 따로 저장됩니다.</p>
+        <p class="note">'인쇄'와 'HTML 파일 저장'은 입력한 내용이 들어간 회의록으로 만들어집니다. '문서 복사'는 한글·워드에 붙여 넣는 용도입니다.</p>
       </div>
     </aside>
     <div class="stack" style="min-width:0">
-      <div class="tabs viewsw" role="tablist" aria-label="문서 양식">
-        <button type="button" role="tab" id="vwRead" aria-selected="true" data-view="read">묵독 자료</button>
-        <button type="button" role="tab" id="vwMin" aria-selected="false" data-view="min">회의록 양식</button>
-      </div>
       <div class="paper-wrap"><article class="paper" id="doc"></article></div>
     </div>
   </section>
@@ -549,131 +553,143 @@ function fmtDay(d){ if(!d) return ''; const [y,m,dd] = d.split('-').map(Number);
 const excludedSet = () => new Set(Array.isArray(settings.excluded) ? settings.excluded : []);
 function selectedSubs(){ const ex = excludedSet(); return orderedSubs().filter(s => !ex.has(s.id)); }
 
-function countKinds(list){
-  const c = {notice:0, discuss:0, question:0, suggest:0};
-  list.forEach(s => (s.items || []).forEach(it => { if(c[it.kind] != null) c[it.kind]++; }));
-  return c;
+/* ---------- 회의록 (웹에서 바로 작성) ---------- */
+// mins: 서버에 저장된 값, mDirty: 아직 보내지 않은 값, mFlight: 보내는 중인 값. 화면은 mDirty > mFlight > mins 순서로 보여 줌
+let mins = {}, mDirty = {}, mFlight = {}, mBusy = 0, mTimer = null, lastDocSig = '';
+const docDate = () => settings.date || tomorrow();
+const mv = k => (k in mDirty ? mDirty[k] : (k in mFlight ? mFlight[k] : (mins[k] || '')));
+const itemKey = (s, i) => `${s.id}#${i}`;
+
+function checkOptions(it){
+  if(it.kind === 'notice') return [['1', '확인']];
+  if(it.kind === 'discuss') return (it.opts || []).map((_, k) => [String(k), `안${k+1}`]).concat([['x', '기타']]);
+  if(it.kind === 'suggest') return [['a', '수용'], ['b', '보류'], ['c', '반려']];
+  return [];
+}
+function checkLabel(it, v){ const o = checkOptions(it).find(x => x[0] === v); return o ? o[1] : ''; }
+
+function mField(k, st, area, rows){
+  const v = mv(k);
+  if(st) return nl(v);
+  return area
+    ? `<textarea class="mi" data-mk="${esc(k)}" rows="${rows || 2}" aria-label="${esc(k)}">${esc(v)}</textarea>`
+    : `<input class="mi" data-mk="${esc(k)}" type="text" value="${esc(v)}" aria-label="${esc(k)}">`;
+}
+function mChecks(key, opts, st){
+  const cur = mv('ck|' + key);
+  return opts.map(([val, label]) => st
+    ? `${cur === val ? '☑' : '☐'} ${esc(label)}`
+    : `<label class="ckb"><input type="checkbox" data-mk-ck="${esc('ck|' + key)}" data-v="${esc(val)}"${cur === val ? ' checked' : ''}>${esc(label)}</label>`).join(st ? ' &nbsp; ' : '');
 }
 
-function renderDoc(list, dateTxt){
-  const c = countKinds(list);
-  let h = `<p class="d-eyebrow">임원 조회 · 전달 및 논의</p><h1 class="d-title">${esc(dateTxt || '조회')} 조회</h1>
-  <p class="d-meta">제출 ${list.length}건 · 공지 ${c.notice} · 논의 ${c.discuss} · 질문 ${c.question} · 건의 ${c.suggest} &nbsp;|&nbsp; 10분 묵독 후 시작 · 공지는 질문만 확인 · 논의 중 노트북 사용 금지</p>`;
-  if(!list.length) h += `<p class="empty">아직 제출된 부서가 없습니다. 제출이 들어오면 여기에 문서가 만들어집니다.</p>`;
-  list.forEach((s, di) => {
-    const its = s.items || [];
-    h += `<section class="d-dept"><h2><span class="n">${String(di+1).padStart(2,'0')}</span>${esc(s.dept)}${s.day ? `<span class="dt">${esc(fmtDay(s.day))}</span>` : ''}</h2>`;
-    const ns = its.filter(i => i.kind === 'notice');
-    if(ns.length) h += `<ul class="notices">` + ns.map(it => `<li><div class="t"><span class="tag n">공지</span>${esc(it.title)}</div>${has(it.body) ? `<div class="b">${nl(it.body)}</div>` : ''}</li>`).join('') + `</ul>`;
-    its.filter(i => i.kind === 'discuss').forEach(it => {
-      h += `<div class="discuss"><p class="q"><span class="tag d">논의</span>${esc(it.title)}</p>`;
-      if(has(it.bg)) h += `<p class="bg"><span>논의 배경</span> ${nl(it.bg)}</p>`;
-      h += `<table class="opts"><thead><tr><th style="width:9%">안</th><th style="width:31%">내용</th><th style="width:30%">좋은 점</th><th style="width:30%">우려사항</th></tr></thead><tbody>`
-        + (it.opts || []).map((o, k) => `<tr><td>안${k+1}</td><td>${nl(o.text)}</td><td>${nl(o.pros)}</td><td>${nl(o.cons)}</td></tr>`).join('') + `</tbody></table>`;
-      if(Number.isInteger(it.propOpt)) h += `<div class="prop"><b>작성자 제안</b>안${it.propOpt+1} (${esc(it.propWhy)})</div>`;
-      h += `<div class="memo">메모</div></div>`;
-    });
-    its.filter(i => i.kind === 'question').forEach(it => {
-      h += `<div class="discuss"><p class="q"><span class="tag" style="background:var(--tag-q)">질문</span>${esc(it.body)}</p><p class="bg"><span>대상</span> ${esc(it.to)}</p>`;
-      if(has(it.bg)) h += `<p class="bg"><span>배경</span> ${nl(it.bg)}</p>`;
-      h += `<div class="memo">메모</div></div>`;
-    });
-    its.filter(i => i.kind === 'suggest').forEach(it => {
-      h += `<div class="discuss"><p class="q"><span class="tag" style="background:var(--tag-s)">건의</span>${esc(it.title)}</p><table class="opts"><tbody>`
-        + `<tr><td style="width:18%">현재 상황</td><td>${nl(it.now)}</td></tr><tr><td>바라는 조치</td><td>${nl(it.want)}</td></tr>`
-        + (has(it.effect) ? `<tr><td>기대 효과</td><td>${nl(it.effect)}</td></tr>` : '') + `</tbody></table><div class="memo">메모</div></div>`;
-    });
-    h += `</section>`;
-  });
-  return h;
-}
-
-function plainDoc(list, dateTxt){
-  const L = [`${dateTxt} 임원 조회 · 전달 및 논의`, ''];
-  list.forEach((s, i) => {
-    L.push(`${i+1}. ${s.dept}${s.day ? ` (${fmtDay(s.day)})` : ''}`);
-    (s.items || []).forEach(it => {
-      if(it.kind === 'notice'){ L.push(`[공지] ${it.title}`); if(has(it.body)) L.push(it.body.replace(/\n/g, ' ')); }
-      else if(it.kind === 'discuss'){
-        L.push(`[논의] ${it.title}`);
-        if(has(it.bg)) L.push(`논의 배경: ${it.bg.replace(/\n/g, ' ')}`);
-        (it.opts || []).forEach((o, k) => L.push(`안${k+1} - ${o.text.replace(/\n/g, ' ')} / 좋은 점: ${o.pros.replace(/\n/g, ' ')} / 우려: ${o.cons.replace(/\n/g, ' ')}`));
-        if(Number.isInteger(it.propOpt)) L.push(`작성자 제안: 안${it.propOpt+1} (${it.propWhy})`);
-      }else if(it.kind === 'question'){
-        L.push(`[질문] ${it.body.replace(/\n/g, ' ')}`); L.push(`대상: ${it.to}`); if(has(it.bg)) L.push(`배경: ${it.bg.replace(/\n/g, ' ')}`);
-      }else if(it.kind === 'suggest'){
-        L.push(`[건의] ${it.title}`); L.push(`현재 상황: ${it.now.replace(/\n/g, ' ')}`); L.push(`바라는 조치: ${it.want.replace(/\n/g, ' ')}`); if(has(it.effect)) L.push(`기대 효과: ${it.effect.replace(/\n/g, ' ')}`);
-      }
-    });
-    L.push('');
-  });
-  return L.join('\n').trim();
-}
-
-/* 회의록 양식: 안건에 번호를 붙인 표 + 결정 체크칸 */
-function renderMinutes(list, dateTxt){
+/* 회의록 양식: 안건에 번호를 붙인 표. st=true 이면 입력칸 대신 글자로 만든 인쇄·복사용 */
+function renderMinutes(list, dateTxt, st){
   let h = `<p class="d-eyebrow">임원 조회</p><h1 class="d-title">임원 조회 회의록</h1>
-  <table class="mi-head"><tbody><tr><th>일시</th><td>${esc(dateTxt)}</td><th>장소</th><td></td></tr><tr><th>참석</th><td colspan="3"></td></tr><tr><th>서기</th><td colspan="3"></td></tr></tbody></table>`;
-  if(!list.length) return h + `<p class="empty">아직 제출된 부서가 없습니다.</p>`;
+  <table class="mi-head"><tbody><tr><th>일시</th><td>${esc(dateTxt)}</td><th>장소</th><td>${mField('place', st)}</td></tr><tr><th>참석</th><td colspan="3">${mField('attendees', st)}</td></tr><tr><th>서기</th><td colspan="3">${mField('scribe', st)}</td></tr></tbody></table>`;
+  if(!list.length) return h + `<p class="empty">문서에 넣을 제출이 없습니다. 왼쪽 제출 현황에서 체크하세요.</p>`;
   let no = 0;
   h += `<table class="mins"><thead><tr><th>번호</th><th class="ct">안건 · 내용</th><th class="rs">논의 결과 · 결정</th><th class="ow">담당 · 기한</th></tr></thead><tbody>`;
   list.forEach(s => {
     h += `<tr class="dp"><td colspan="4">${esc(s.dept)}${s.day ? ` · ${esc(fmtDay(s.day))}` : ''}</td></tr>`;
-    (s.items || []).forEach(it => {
+    (s.items || []).forEach((it, i) => {
       no++;
-      let ct = '', rs = '';
+      const key = itemKey(s, i);
+      let ct = '';
       if(it.kind === 'notice'){
         ct = `<div class="ttl"><span class="tag n">공지</span>${esc(it.title)}</div>${has(it.body) ? `<div class="sm">${nl(it.body)}</div>` : ''}`;
-        rs = `<div class="ck">☐ 확인 &nbsp; 질문:</div>`;
       }else if(it.kind === 'discuss'){
         ct = `<div class="ttl"><span class="tag d">논의</span>${esc(it.title)}</div>${has(it.bg) ? `<div class="sm">배경: ${nl(it.bg)}</div>` : ''}`
           + (it.opts || []).map((o, k) => `<div class="op"><b>안${k+1}</b> ${nl(o.text)}<div class="sm">좋은 점: ${nl(o.pros)} / 우려: ${nl(o.cons)}</div></div>`).join('')
           + (Number.isInteger(it.propOpt) ? `<div class="sm"><b>작성자 제안</b> 안${it.propOpt+1} (${esc(it.propWhy)})</div>` : '');
-        rs = `<div class="ck">결정: ${(it.opts || []).map((_, k) => `☐ 안${k+1}`).join(' ')} ☐ 기타</div>`;
       }else if(it.kind === 'question'){
         ct = `<div class="ttl"><span class="tag" style="background:var(--tag-q)">질문</span>${esc(it.body)}</div><div class="sm">대상: ${esc(it.to)}${has(it.bg) ? ` · 배경: ${esc(it.bg)}` : ''}</div>`;
-        rs = `<div class="ck">답변:</div>`;
       }else{
         ct = `<div class="ttl"><span class="tag" style="background:var(--tag-s)">건의</span>${esc(it.title)}</div><div class="sm">현재 상황: ${nl(it.now)}</div><div class="sm">바라는 조치: ${nl(it.want)}</div>${has(it.effect) ? `<div class="sm">기대 효과: ${nl(it.effect)}</div>` : ''}`;
-        rs = `<div class="ck">☐ 수용 ☐ 보류 ☐ 반려</div>`;
       }
-      h += `<tr><td class="no">${no}</td><td class="ct">${ct}</td><td class="rs">${rs}</td><td class="ow"></td></tr>`;
+      const checks = mChecks(key, checkOptions(it), st);
+      const resLabel = it.kind === 'question' ? '답변' : '결과·메모';
+      const res = st ? `<div class="rv">${mField('res|' + key, true)}</div>` : mField('res|' + key, false, true);
+      h += `<tr><td class="no">${no}</td><td class="ct">${ct}</td><td class="rs">${checks ? `<div class="ck">${checks}</div>` : ''}${st && !has(mv('res|' + key)) ? '' : `<div class="rl">${resLabel}</div>`}${res}</td><td class="ow">${st ? `<div class="rv">${mField('own|' + key, true)}</div>` : mField('own|' + key, false, true)}</td></tr>`;
     });
   });
-  return h + `</tbody></table><div class="etc">기타 사항</div>`;
+  return h + `</tbody></table><div class="etc"><div class="rl">기타 사항</div>${st ? `<div class="rv">${mField('etc', true)}</div>` : mField('etc', false, true, 3)}</div>`;
 }
 
 function plainMinutes(list, dateTxt){
-  const L = [`임원 조회 회의록`, `일시: ${dateTxt}`, `장소:`, `참석:`, `서기:`, ''];
+  const L = [`임원 조회 회의록`, `일시: ${dateTxt}`, `장소: ${mv('place')}`, `참석: ${mv('attendees')}`, `서기: ${mv('scribe')}`, ''];
   let no = 0;
+  const one = t => String(t || '').replace(/\n/g, ' ');
   list.forEach(s => {
     L.push(`■ ${s.dept}${s.day ? ` (${fmtDay(s.day)})` : ''}`);
-    (s.items || []).forEach(it => {
+    (s.items || []).forEach((it, i) => {
       no++;
-      const one = t => String(t || '').replace(/\n/g, ' ');
-      if(it.kind === 'notice') L.push(`${no}. [공지] ${it.title} - ${one(it.body)}`, `   결과: `);
+      const key = itemKey(s, i);
+      if(it.kind === 'notice') L.push(`${no}. [공지] ${it.title} - ${one(it.body)}`);
       else if(it.kind === 'discuss'){
         L.push(`${no}. [논의] ${it.title}`);
         if(has(it.bg)) L.push(`   배경: ${one(it.bg)}`);
         (it.opts || []).forEach((o, k) => L.push(`   안${k+1} ${one(o.text)} (좋은 점: ${one(o.pros)} / 우려: ${one(o.cons)})`));
         if(Number.isInteger(it.propOpt)) L.push(`   작성자 제안: 안${it.propOpt+1} (${one(it.propWhy)})`);
-        L.push(`   결정: `);
-      }else if(it.kind === 'question') L.push(`${no}. [질문] ${one(it.body)} (대상: ${it.to})`, `   답변: `);
-      else L.push(`${no}. [건의] ${it.title} - 현재: ${one(it.now)} / 조치: ${one(it.want)}`, `   결과: `);
+      }else if(it.kind === 'question') L.push(`${no}. [질문] ${one(it.body)} (대상: ${it.to})`);
+      else L.push(`${no}. [건의] ${it.title} - 현재: ${one(it.now)} / 조치: ${one(it.want)}`);
+      const res = [checkLabel(it, mv('ck|' + key)), one(mv('res|' + key))].filter(Boolean).join(' · ');
+      L.push(`   ${it.kind === 'question' ? '답변' : '결과'}: ${res}`);
+      if(has(mv('own|' + key))) L.push(`   담당·기한: ${one(mv('own|' + key))}`);
     });
     L.push('');
   });
+  if(has(mv('etc'))) L.push(`기타 사항: ${one(mv('etc'))}`);
   return L.join('\n').trim();
 }
 
-let view = 'read';
-const curPlain = () => (view === 'min' ? plainMinutes : plainDoc)(selectedSubs(), fmtDate(settings.date || tomorrow()));
-function setView(v){
-  view = v; store.set('jh-view', v);
-  $('#vwRead').setAttribute('aria-selected', String(v === 'read')); $('#vwMin').setAttribute('aria-selected', String(v === 'min'));
-  renderClerk();
+const curPlain = () => plainMinutes(selectedSubs(), fmtDate(docDate()));
+const staticMinutes = () => renderMinutes(selectedSubs(), fmtDate(docDate()), true);
+
+function autoGrow(el){ el.style.height = 'auto'; el.style.height = (el.scrollHeight + 2) + 'px'; }
+function growAll(){ document.querySelectorAll('#doc textarea.mi').forEach(autoGrow); }
+
+/* 문서 영역: 안건 구성이 바뀔 때만 다시 그리고, 아니면 입력 중인 칸은 건드리지 않고 값만 맞춤 */
+function renderDocArea(list, date, force){
+  const box = $('#doc');
+  const sig = JSON.stringify([list.map(s => [s.id, s.dept, s.day, s.items]), date]);
+  if(force || sig !== lastDocSig || !box.firstChild){
+    lastDocSig = sig; box.innerHTML = renderMinutes(list, fmtDate(date), false); growAll(); return;
+  }
+  box.querySelectorAll('[data-mk]').forEach(el => { if(el === document.activeElement) return; const v = mv(el.dataset.mk); if(el.value !== v){ el.value = v; if(el.tagName === 'TEXTAREA') autoGrow(el); } });
+  box.querySelectorAll('[data-mk-ck]').forEach(el => { el.checked = mv(el.dataset.mkCk) === el.dataset.v; });
 }
-document.querySelectorAll('[data-view]').forEach(b => b.addEventListener('click', () => setView(b.dataset.view)));
+
+/* 회의록 자동 저장: 바뀐 칸만 보냄 */
+function minSaved(msg){ $('#minSave').textContent = msg; }
+function mSet(k, v){ mDirty[k] = v; clearTimeout(mTimer); mTimer = setTimeout(mFlush, 700); minSaved('저장 중…'); }
+function mFlush(){
+  clearTimeout(mTimer); mTimer = null;
+  if(mBusy || !Object.keys(mDirty).length || !db) return;
+  const patch = mDirty, date = docDate();
+  mDirty = {}; mFlight = patch; mBusy = 1; writeEpoch++;
+  call('minutesSet', pin, date, patch).then(() => {
+    Object.keys(patch).forEach(k => { if(patch[k]) mins[k] = patch[k]; else delete mins[k]; });
+    mFlight = {}; mBusy = 0; writeEpoch++;
+    minSaved('저장됨 ' + new Date().toTimeString().slice(0, 5));
+    if(Object.keys(mDirty).length) mFlush();
+  }).catch(() => {
+    Object.keys(patch).forEach(k => { if(!(k in mDirty)) mDirty[k] = patch[k]; });
+    mFlight = {}; mBusy = 0; writeEpoch++;
+    minSaved('저장하지 못했습니다. 다시 시도합니다…');
+    clearTimeout(mTimer); mTimer = setTimeout(mFlush, 4000);
+  });
+}
+$('#doc').addEventListener('input', e => {
+  const el = e.target;
+  if(el.dataset && el.dataset.mk){ mSet(el.dataset.mk, el.value); if(el.tagName === 'TEXTAREA') autoGrow(el); }
+});
+$('#doc').addEventListener('change', e => {
+  const el = e.target;
+  if(!(el.dataset && el.dataset.mkCk)) return;
+  const k = el.dataset.mkCk;
+  document.querySelectorAll('#doc [data-mk-ck]').forEach(o => { if(o !== el && o.dataset.mkCk === k) o.checked = false; });   // 하나만 고르게
+  mSet(k, el.checked ? el.dataset.v : ''); mFlush();
+});
 
 let pendingDel = null;
 function renderClerk(){
@@ -696,7 +712,7 @@ function renderClerk(){
       <button class="btn sm" type="button" data-del="${esc(s.id)}">${pendingDel === s.id ? '정말 삭제' : '삭제'}</button></div></div>`;
   }).join('');
   }
-  $('#doc').innerHTML = (view === 'min' ? renderMinutes : renderDoc)(list, fmtDate(date));
+  renderDocArea(list, date);
 }
 
 /* 서기 저장: 바뀐 것만 서버로 보내고(다른 기기의 설정을 덮어쓰지 않음), 저장 중에는 서버 응답으로 화면을 되돌리지 않음 */
@@ -768,12 +784,12 @@ $('#copyText').addEventListener('click', e => copyPlain(e.currentTarget, curPlai
 $('#dlHtml').addEventListener('click', async e => {
   const btn = e.currentTarget;
   const css = Array.from(document.querySelectorAll('style')).map(s => s.textContent).join('\n');
-  const label = view === 'min' ? '회의록' : '묵독자료';
+  const label = '회의록';
   const html = `<!doctype html><html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>임원 조회 ${label}</title>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Gowun+Batang:wght@400;700&family=IBM+Plex+Sans+KR:wght@400;500;600;700&display=swap">
 <style>${css}
 :root{color-scheme:light}body{background:#fff;color:#1a1c1f;padding:12px}.paper{box-shadow:none;margin:0 auto}
-@media print{@page{size:A4;margin:13mm}body{padding:0}.paper{padding:0;max-width:none}.d-dept h2{break-after:avoid}}</style></head><body><article class="paper">${$('#doc').innerHTML}</article></body></html>`;
+@media print{@page{size:A4;margin:13mm}body{padding:0}.paper{padding:0;max-width:none}.d-dept h2{break-after:avoid}}</style></head><body><article class="paper">${staticMinutes()}</article></body></html>`;
   try{
     const a = document.createElement('a');
     a.href = URL.createObjectURL(new Blob([html], {type:'text/html'}));
@@ -782,7 +798,7 @@ $('#dlHtml').addEventListener('click', async e => {
   }catch(err){ flash(btn, '저장하지 못했습니다'); }
 });
 $('#copyDoc').addEventListener('click', async e => {
-  const btn = e.currentTarget, doc = $('#doc').cloneNode(true);
+  const btn = e.currentTarget, doc = document.createElement('div'); doc.innerHTML = staticMinutes();
   doc.querySelectorAll('.memo').forEach(n => n.remove());
   const css = `body{font-family:'Malgun Gothic',sans-serif;font-size:10.5pt}h1{font-size:18pt;margin:0 0 4pt}h2{font-size:13pt;margin:14pt 0 4pt}
   .d-eyebrow,.d-meta,.b,.bg{color:#555}.d-meta{border-bottom:2px solid #000;padding-bottom:6pt}ul{padding-left:0;list-style:none}
@@ -803,10 +819,15 @@ function applyTab(){
   $('#vWrite').hidden = clerk; $('#vClerk').hidden = !(clerk && unlocked); $('#vGate').hidden = !(clerk && !unlocked);
   $('#tabWrite').setAttribute('aria-selected', String(!clerk)); $('#tabClerk').setAttribute('aria-selected', String(clerk));
 }
-function showTab(name){ curTab = name; applyTab(); if(name === 'clerk') pollClerk(); }
+function showTab(name){ curTab = name; applyTab(); if(name === 'clerk'){ growAll(); pollClerk(); } }
 $('#pinOk').addEventListener('click', () => { pin = $('#pin').value; try{ sessionStorage.setItem('jh-pin', pin); }catch(e){} pollClerk(); });
 $('#pin').addEventListener('keydown', e => { if(e.key === 'Enter') $('#pinOk').click(); });
-$('#prt').addEventListener('click', () => { try{ window.print(); }catch(e){} });
+$('#prt').addEventListener('click', () => {
+  $('#doc').innerHTML = staticMinutes();
+  const back = () => { window.removeEventListener('afterprint', back); renderDocArea(selectedSubs(), docDate(), true); };
+  window.addEventListener('afterprint', back);
+  try{ window.print(); }catch(e){ back(); }
+});
 document.querySelectorAll('[data-tab]').forEach(b => b.addEventListener('click', () => showTab(b.dataset.tab)));
 
 /* ---------- 시작 ---------- */
@@ -814,17 +835,19 @@ loadDraft();
 fillWhenLabels();
 if(!items.length) items = [blankItem('notice')];
 renderItems();
-if(store.get('jh-view') === 'min') setView('min'); else renderClerk();
+renderClerk();
 showTab(location.hash === '#clerk' ? 'clerk' : 'write');
 
 async function pollClerk(){
-  if(!online || pendingWrites > 0) return;
+  if(!online || pendingWrites > 0 || mBusy) return;
   const epoch = writeEpoch;
   try{
-    const r = await call('clerkGet', pin);
-    if(pendingWrites > 0 || epoch !== writeEpoch) return;   // 요청한 뒤에 내가 바꾼 것이 있으면 오래된 응답은 버림
+    const r = await call('clerkGet', pin, docDate());
+    if(pendingWrites > 0 || mBusy || epoch !== writeEpoch) return;   // 요청한 뒤에 내가 바꾼 것이 있으면 오래된 응답은 버림
     if(r.error){ unlocked = false; pin = ''; try{ sessionStorage.removeItem('jh-pin'); }catch(e){} $('#pinMsg').textContent = '비밀번호가 맞지 않습니다.'; applyTab(); return; }
-    unlocked = true; subs = r.subs || []; settings = r.settings || {}; loaded.subs = true; applyTab(); renderClerk();
+    unlocked = true; subs = r.subs || []; settings = r.settings || {};
+    if(r.minutesDate === docDate()) mins = r.minutes || {};
+    loaded.subs = true; applyTab(); renderClerk(); growAll();
   }catch(e){ $('#subList').innerHTML = '<p class="note">제출 현황을 불러오지 못했습니다. 잠시 뒤 새로고침하세요.</p>'; }
 }
 setInterval(() => { if(curTab === 'clerk' && unlocked && !document.hidden) pollClerk(); }, 20000);
