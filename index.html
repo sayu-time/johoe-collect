@@ -233,7 +233,7 @@ button,input,textarea,select{font:inherit;color:inherit}
       <button class="btn primary" id="submit" type="button" disabled>제출</button>
     </div>
     <div id="result"></div>
-    <p class="note">같은 부서 이름과 같은 조회 날짜로 다시 제출하면 이전 제출이 새 내용으로 바뀝니다. 조회 날짜가 다르면 따로 보관됩니다. 작성 중인 내용은 이 브라우저에 자동 저장됩니다.</p>
+    <p class="note">같은 부서 이름과 같은 조회 날짜로 다시 제출하면 안건이 뒤에 추가됩니다(다른 기기에서 보내도 같습니다). 이미 낸 안건은 이 화면이나 '이전 제출 불러오기'에서 고치거나 지울 수 있습니다. 조회 날짜가 다르면 따로 보관됩니다. 작성 중인 내용은 이 브라우저에 자동 저장됩니다.</p>
   </section>
 
   <!-- 서기 -->
@@ -367,7 +367,12 @@ let unlocked = false, curTab = 'write';
 
 /* ---------- 작성 화면 ---------- */
 let items = [];
-let editing = null, stash = null;   // editing: 서기가 수정 중인 제출 {id}
+let editing = null, stash = null;   // editing: 서기가 수정 중인 제출 {id, base}
+// sent: 이 화면이 서버에 있다고 아는 안건 번호 (부서|조회일 key 기준). 그 안건을 지우고 제출하면 서버에서도 지움
+let sent = {key:'', day:'', ids:[]};
+const newIid = () => 'n' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+const subKey = (dept, day) => normDept(dept).toLowerCase() + '|' + day;
+const withIds = list => { list.forEach(it => { if(!it.iid) it.iid = newIid(); }); return list; };
 
 function ymd(offset){ const d = new Date(); d.setDate(d.getDate() + offset); const p = n => String(n).padStart(2,'0'); return `${d.getFullYear()}-${p(d.getMonth()+1)}-${p(d.getDate())}`; }
 const radiosBox = () => document.querySelector('#whenFld .radios');
@@ -460,11 +465,17 @@ function refresh(){
 }
 
 let draftTm;
-function saveDraft(){ if(editing) return; clearTimeout(draftTm); draftTm = setTimeout(() => store.set('jh-draft', JSON.stringify({dept: $('#dept').value, items})), 300); }
+function saveDraft(){ if(editing) return; clearTimeout(draftTm); draftTm = setTimeout(() => store.set('jh-draft', JSON.stringify({dept: $('#dept').value, items, sent})), 300); }
 function loadDraft(){
   try{
     const d = JSON.parse(store.get('jh-draft') || 'null');
-    if(d && Array.isArray(d.items)){ $('#dept').value = d.dept || ''; items = d.items; return; }
+    if(d && Array.isArray(d.items)){
+      $('#dept').value = d.dept || ''; items = withIds(d.items);
+      if(d.sent && Array.isArray(d.sent.ids)) sent = d.sent;
+      // 지난 조회에 이미 낸 안건은 다음 조회에 다시 딸려 가지 않게 비움
+      if(sent.day && sent.day < ymd(0)){ items = items.filter(it => !sent.ids.includes(it.iid)); sent = {key:'', day:'', ids:[]}; }
+      return;
+    }
   }catch(e){}
 }
 
@@ -490,7 +501,7 @@ $('#items').addEventListener('click', e => {
   renderItems();
 });
 document.querySelectorAll('[data-add]').forEach(b => b.addEventListener('click', () => {
-  items.push(blankItem(b.dataset.add)); renderItems();
+  items.push(...withIds([blankItem(b.dataset.add)])); renderItems();
   const c = document.querySelector(`[data-card="${items.length-1}"] input,[data-card="${items.length-1}"] textarea`); if(c) c.focus();
 }));
 
@@ -505,8 +516,14 @@ async function checkExisting(){
     const d = await call('exists', name, day);
     if(seq !== existSeq || !d) return;
     box.hidden = false;
-    box.innerHTML = `<span>조회 ${esc(fmtDay(day))}로 이미 제출했습니다 (${esc(fmtTime(d.submittedAt))}). 그대로 제출하면 이전 내용이 새 내용으로 바뀝니다.</span><button class="btn sm" type="button" id="loadPrev">이전 제출 불러오기</button>`;
-    $('#loadPrev').onclick = () => { items = JSON.parse(JSON.stringify(d.items || [])); box.hidden = true; renderItems(); };
+    box.innerHTML = `<span>조회 ${esc(fmtDay(day))}로 이미 제출했습니다 (${esc(fmtTime(d.submittedAt))}). 지금 제출하면 이전 안건 뒤에 추가됩니다. 이전 안건을 고치거나 지우려면 불러오세요.</span><button class="btn sm" type="button" id="loadPrev">이전 제출 불러오기</button>`;
+    $('#loadPrev').onclick = () => {
+      const prev = withIds(JSON.parse(JSON.stringify(d.items || [])));
+      const ids = prev.map(it => it.iid);
+      // 지금 쓰던 새 안건은 남기고 뒤에 둠 (빈 칸만 있는 안건은 버림)
+      const mine = items.filter(it => !ids.includes(it.iid) && !sent.ids.includes(it.iid) && Object.keys(it).some(k => !['kind','iid','opts','propOpt'].includes(k) && has(it[k])));
+      items = prev.concat(mine); sent = {key: subKey(name, day), day, ids}; box.hidden = true; renderItems();
+    };
   }catch(e){}
 }
 
@@ -515,18 +532,32 @@ let submitting = false;
 $('#submit').addEventListener('click', async () => {
   const sub = currentSub(); const v = validateSubmission(sub);
   if(!v.ok || !db || submitting) return;
+  if(!editing && labelDay !== ymd(0)){   // 자정이 지나면 당일·다음날이 가리키는 날이 달라짐
+    fillWhenLabels(); refresh();
+    $('#result').innerHTML = '<div class="err">날짜가 바뀌었습니다. 조회 날짜를 다시 골라주세요.</div>';
+    return;
+  }
   submitting = true; $('#submit').disabled = true; $('#result').innerHTML = '';
   const dept = normDept(sub.dept);
   try{
     if(editing){
-      await call('clerkSave', pin, editing.id, {dept, day: sub.day, items: trimmed(items)});
+      await call('clerkSave', pin, editing.id, {dept, day: sub.day, items: trimmed(items), base: editing.base});
       selDate = sub.day; calMonth = sub.day.slice(0, 7); picked = true;
       finishEdit(true);
       submitting = false; return;
     }
-    await call('submit', {dept, day: sub.day, items: trimmed(items)});
-    $('#result').innerHTML = `<div class="done">${esc(dept)} 제출 완료 · 조회 ${esc(fmtDay(sub.day))}. 서기 탭에 바로 반영됩니다.</div>`;
-    store.set('jh-draft', JSON.stringify({dept: $('#dept').value, items}));
+    const key = subKey(dept, sub.day), list = items.slice();
+    const remove = sent.key === key ? sent.ids.filter(id => !list.some(it => it.iid === id)) : [];
+    const known = sent.key === key ? sent.ids : [];
+    const r = await call('submit', {dept, day: sub.day, items: trimmed(list), remove, known});
+    const dropped = [];
+    if(r && r.ids) r.ids.forEach((id, k) => { if(id) list[k].iid = id; else dropped.push(list[k]); });
+    if(dropped.length){ items = items.filter(it => !dropped.includes(it)); renderItems(); }
+    sent = {key, day: sub.day, ids: list.filter(it => !dropped.includes(it)).map(it => it.iid)};
+    const gone = dropped.length ? ` 서기가 지운 안건 ${dropped.length}건은 다시 넣지 않았습니다.` : '';
+    const total = r && r.total ? ` 이 날짜에 모두 ${r.total}건이 있습니다.` : '';
+    $('#result').innerHTML = `<div class="done">${esc(dept)} 제출 완료 · 조회 ${esc(fmtDay(sub.day))}.${total}${gone} 서기 탭에 바로 반영됩니다.</div>`;
+    store.set('jh-draft', JSON.stringify({dept: $('#dept').value, items, sent}));
   }catch(e){
     const m = String((e && e.message) || '');
     const msg = /[가-힣]/.test(m) ? m : '제출하지 못했습니다. 잠시 뒤 다시 눌러주세요. 작성한 내용은 그대로 남아 있습니다.';
@@ -538,8 +569,8 @@ $('#submit').addEventListener('click', async () => {
 /* 서기 수정: 제출 내용을 작성 화면에 불러와 고친 뒤 저장 */
 function startEdit(s){
   stash = {dept: $('#dept').value, items};
-  editing = {id: s.id};
-  $('#dept').value = s.dept; items = JSON.parse(JSON.stringify(s.items || []));
+  $('#dept').value = s.dept; items = withIds(JSON.parse(JSON.stringify(s.items || [])));
+  editing = {id: s.id, base: items.map(it => it.iid)};
   $('#editDay').value = s.day || ymd(0);
   radiosBox().hidden = true; $('#editDayFld').hidden = false;
   $('#editBar').hidden = false;
@@ -550,7 +581,7 @@ function startEdit(s){
 function finishEdit(saved){
   editing = null;
   const d = stash || {dept: '', items: []}; stash = null;
-  $('#dept').value = d.dept; items = d.items && d.items.length ? d.items : [blankItem('notice')];
+  $('#dept').value = d.dept; items = d.items && d.items.length ? d.items : withIds([blankItem('notice')]);
   radiosBox().hidden = false; $('#editDayFld').hidden = true; $('#editBar').hidden = true;
   $('#submit').textContent = '제출'; $('#result').innerHTML = '';
   renderItems();
@@ -580,7 +611,8 @@ const mv = k => {
   for(const src of [mDirty[d], mFlight[d], mcache[d]]) if(src && k in src) return src[k];
   return '';
 };
-const itemKey = (s, i) => `${s.id}#${i}`;
+// 회의록 칸 이름은 안건 번호를 따라감 (예전 자료 i0, i1 … 은 예전처럼 순번만)
+const itemKey = (s, i) => { const id = ((s.items || [])[i] || {}).iid; const m = /^i(\d+)$/.exec(id || ''); return `${s.id}#${m ? m[1] : (id || i)}`; };
 
 function checkOptions(it){
   if(it.kind === 'notice') return [['1', '확인']];
@@ -676,7 +708,13 @@ function renderDocArea(list, date, force){
   const box = $('#doc');
   const sig = JSON.stringify([list.map(s => [s.id, s.dept, s.day, s.items]), date]);
   if(force || sig !== lastDocSig || !box.firstChild){
-    lastDocSig = sig; box.innerHTML = renderMinutes(list, fmtDate(date), false); growAll(); return;
+    // 다시 그려도 쓰던 칸과 커서 위치는 그대로
+    const a = box.contains(document.activeElement) ? document.activeElement : null;
+    const key = a && a.dataset.mk, from = key ? a.selectionStart : 0, to = key ? a.selectionEnd : 0;
+    lastDocSig = sig; box.innerHTML = renderMinutes(list, fmtDate(date), false); growAll();
+    const again = key && Array.from(box.querySelectorAll('[data-mk]')).find(el => el.dataset.mk === key);
+    if(again){ again.focus({preventScroll:true}); again.setSelectionRange(from, to); }
+    return;
   }
   box.querySelectorAll('[data-mk]').forEach(el => { if(el === document.activeElement) return; const v = mv(el.dataset.mk); if(el.value !== v){ el.value = v; if(el.tagName === 'TEXTAREA') autoGrow(el); } });
   box.querySelectorAll('[data-mk-ck]').forEach(el => { el.checked = mv(el.dataset.mkCk) === el.dataset.v; });
@@ -774,9 +812,10 @@ $('#doc').addEventListener('click', e => {
   if(mvb){
     const day = selectedSubs().map(s => s.id), k = day.indexOf(mvb.dataset.mvid), j = k + Number(mvb.dataset.d);
     if(k < 0 || j < 0 || j >= day.length) return;
-    const ids = orderedSubs().map(s => s.id), a = ids.indexOf(day[k]), b = ids.indexOf(day[j]);
-    [ids[a], ids[b]] = [ids[b], ids[a]];
-    saveSettings({order: ids}); renderClerk();
+    [day[k], day[j]] = [day[j], day[k]];
+    const rest = (settings.order || []).filter(id => !day.includes(id));
+    settings = Object.assign({}, settings, {order: rest.concat(day)});
+    track(() => call('clerkSettings', pin, {order: day})); renderClerk();
     return;
   }
   if(del){
@@ -847,7 +886,7 @@ document.querySelectorAll('[data-tab]').forEach(b => b.addEventListener('click',
 /* ---------- 시작 ---------- */
 loadDraft();
 fillWhenLabels();
-if(!items.length) items = [blankItem('notice')];
+if(!items.length) items = withIds([blankItem('notice')]);
 renderItems();
 renderClerk();
 showTab(location.hash === '#clerk' ? 'clerk' : 'write');
